@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>花瓶調味罐物理建模 - 穩定性視覺化</title>
+    <style>
+        :root {
+            --bg-color: #ffffff;
+            --text-color: #222222;
+            --accent-color: #ff4d4d;
+            --border-color: #eeeeee;
+            --slider-bg: #e0e0e0;
+        }
+
+        body {
+            font-family: -apple-system, "Noto Sans TC", "Segoe UI", Roboto, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .app-container {
+            display: flex;
+            width: 900px;
+            height: 600px;
+            gap: 60px;
+        }
+
+        /* 左側控制面板 */
+        .controls {
+            flex: 0 0 300px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+
+        h1 {
+            font-size: 1.2rem;
+            font-weight: 600;
+            margin-bottom: 40px;
+            letter-spacing: 1px;
+        }
+
+        .control-group {
+            margin-bottom: 25px;
+        }
+
+        label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 13px;
+            margin-bottom: 8px;
+            color: #666;
+        }
+
+        .val {
+            color: var(--text-color);
+            font-weight: bold;
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 2px;
+            background: var(--slider-bg);
+            outline: none;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 12px;
+            height: 12px;
+            background: var(--text-color);
+            cursor: pointer;
+            border-radius: 50%;
+        }
+
+        .stats {
+            margin-top: 40px;
+            padding-top: 20px;
+            border-top: 1px solid var(--border-color);
+        }
+
+        .stat-item {
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+
+        .stat-label { color: #888; }
+        .critical-angle { font-size: 1.5rem; font-weight: 300; margin-top: 5px; }
+
+        /* 右側畫布區域 */
+        .canvas-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: #fafafa;
+            position: relative;
+        }
+
+        canvas {
+            max-width: 100%;
+            max-height: 100%;
+        }
+
+        .legend {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            font-size: 11px;
+            color: #aaa;
+            text-align: right;
+        }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <!-- 左側控制 -->
+    <div class="controls">
+        <h1>STABILITY ANALYSIS</h1>
+        
+        <div class="control-group">
+            <label>瓶身直徑 Diameter <span class="val"><span id="v-dia">65</span>mm</span></label>
+            <input type="range" id="dia" min="50" max="80" value="65">
+        </div>
+
+        <div class="control-group">
+            <label>瓶身高度 Height <span class="val"><span id="v-height">120</span>mm</span></label>
+            <input type="range" id="height" min="90" max="160" value="120">
+        </div>
+
+        <div class="control-group">
+            <label>底座重量 Base Weight <span class="val"><span id="v-baseWeight">250</span>g</span></label>
+            <input type="range" id="baseWeight" min="150" max="400" value="250">
+        </div>
+
+        <div class="control-group">
+            <label>插花高度 Flower Height <span class="val"><span id="v-flowerH">120</span>mm</span></label>
+            <input type="range" id="flowerH" min="60" max="180" value="120">
+        </div>
+
+        <div class="stats">
+            <div class="stat-item">
+                <span class="stat-label">傾倒臨界角度 Tipping Angle</span>
+                <div class="critical-angle"><span id="res-angle">0</span>°</div>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">重心高度 CoG Height: </span>
+                <span id="res-cog" class="val">0</span> <span class="val">mm</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- 右側繪圖 -->
+    <div class="canvas-container">
+        <canvas id="vaseCanvas" width="500" height="600"></canvas>
+        <div class="legend">動態重心物理模擬<br>紅點代表系統重心 (CoG)</div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('vaseCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // 物理常數設定
+    const THICKNESS = 3.5;    // 材料厚度固定為中間值 3.5mm
+    const SCALE = 2.5;       // 視覺縮放
+    const FLOWER_W = 15;     // 花朵預設重量 (g)
+
+    function update() {
+        const D = parseFloat(document.getElementById('dia').value);
+        const H = parseFloat(document.getElementById('height').value);
+        const Wb = parseFloat(document.getElementById('baseWeight').value);
+        const Fh = parseFloat(document.getElementById('flowerH').value);
+
+        document.getElementById('v-dia').innerText = D;
+        document.getElementById('v-height').innerText = H;
+        document.getElementById('v-baseWeight').innerText = Wb;
+        document.getElementById('v-flowerH').innerText = Fh;
+
+        // --- 物理運算 ---
+        // 瓶身造型體積估算 (束腰造型)
+        // 假設瓶身由三個部分組成：底、腰、口。重量分佈約在高度 40% 處。
+        const Wvase = (Math.PI * D * H * THICKNESS * 0.0012); // 簡化密度估算
+        
+        // 各組件重心高度 (從地面起算)
+        const yBase = 2; // 底座加重塊極低
+        const yVase = H * 0.45; // 瓶身重心稍低於中心
+        const yFlower = H + (Fh - H) * 0.7; // 花的重心在花頭附近
+
+        // 系統總重心 yCoG = (Σ m*y) / Σ m
+        const totalMass = Wb + Wvase + FLOWER_W;
+        const yCoG = (Wb * yBase + Wvase * yVase + FLOWER_W * yFlower) / totalMass;
+
+        // 臨界傾倒角 θ = atan(R / yCoG)
+        const criticalAngleRad = Math.atan((D / 2) / yCoG);
+        const criticalAngleDeg = (criticalAngleRad * 180 / Math.PI).toFixed(1);
+
+        document.getElementById('res-cog').innerText = yCoG.toFixed(1);
+        document.getElementById('res-angle').innerText = criticalAngleDeg;
+
+        draw(D, H, Fh, yCoG, criticalAngleRad);
+    }
+
+    function draw(D, H, Fh, yCoG, angleRad) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const cx = canvas.width / 2;
+        const cy = 450; // 地面線
+
+        // 1. 繪製地面
+        ctx.strokeStyle = '#eee';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - 150, cy);
+        ctx.lineTo(cx + 150, cy);
+        ctx.stroke();
+
+        // 2. 繪製花朵 (更具象的形狀)
+        const fx = cx;
+        const fy = cy - Fh * SCALE;
+        const vTopY = cy - H * SCALE;
+
+        // 莖
+        ctx.strokeStyle = '#99aa99';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(fx, cy - 20);
+        ctx.quadraticCurveTo(fx + 10, cy - H, fx, fy);
+        ctx.stroke();
+
+        // 葉子
+        ctx.fillStyle = '#b0c4b0';
+        ctx.beginPath();
+        ctx.ellipse(fx + 5, vTopY - 10, 8, 3, Math.PI/4, 0, Math.PI*2);
+        ctx.fill();
+
+        // 花頭 (簡約圓形瓣)
+        ctx.fillStyle = '#eecaca';
+        for(let i=0; i<5; i++) {
+            ctx.beginPath();
+            const ang = (i * Math.PI * 2) / 5;
+            ctx.arc(fx + Math.cos(ang)*5, fy + Math.sin(ang)*5, 4, 0, Math.PI*2);
+            ctx.fill();
+        }
+        ctx.fillStyle = '#d4a3a3';
+        ctx.beginPath(); ctx.arc(fx, fy, 3, 0, Math.PI*2); ctx.fill();
+
+        // 3. 繪製瓶身 (特定束腰幾何)
+        const rBase = (D / 2) * SCALE;
+        const rWaist = rBase * 0.45;
+        const rTop = rBase * 0.75;
+
+        ctx.beginPath();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#333';
+        
+        // 右側曲線
+        ctx.moveTo(cx + rBase, cy);
+        ctx.bezierCurveTo(
+            cx + rBase, cy - H * SCALE * 0.3, // 控制點 1
+            cx + rWaist, cy - H * SCALE * 0.6, // 控制點 2
+            cx + rTop, cy - H * SCALE          // 終點 (瓶口)
+        );
+        // 瓶口線
+        ctx.lineTo(cx - rTop, cy - H * SCALE);
+        // 左側曲線
+        ctx.bezierCurveTo(
+            cx - rWaist, cy - H * SCALE * 0.6,
+            cx - rBase, cy - H * SCALE * 0.3,
+            cx - rBase, cy
+        );
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        ctx.fill();
+
+        // 4. 重心標示 CoG
+        const cogY = cy - yCoG * SCALE;
+        
+        // 繪製穩定三角形 (視覺化算式)
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = 'rgba(255, 77, 77, 0.3)';
+        ctx.beginPath();
+        ctx.moveTo(cx, cogY);
+        ctx.lineTo(cx + rBase, cy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 重心點
+        ctx.fillStyle = varColor(angleRad);
+        ctx.beginPath();
+        ctx.arc(cx, cogY, 5, 0, Math.PI*2);
+        ctx.fill();
+        
+        // 重心十字線
+        ctx.strokeStyle = varColor(angleRad);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - 15, cogY); ctx.lineTo(cx + 15, cogY);
+        ctx.moveTo(cx, cogY - 15); ctx.lineTo(cx, cogY + 15);
+        ctx.stroke();
+
+        ctx.font = '10px Arial';
+        ctx.fillStyle = '#666';
+        ctx.fillText("CoG", cx + 18, cogY + 4);
+    }
+
+    function varColor(rad) {
+        const deg = rad * 180 / Math.PI;
+        if (deg < 15) return '#ff4d4d'; // 危險
+        if (deg < 25) return '#ffa500'; // 中等
+        return '#222'; // 穩定
+    }
+
+    // 監聽器
+    document.querySelectorAll('input').forEach(el => {
+        el.addEventListener('input', update);
+    });
+
+    // 初始化
+    update();
+</script>
+
+</body>
+</html>
